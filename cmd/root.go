@@ -29,7 +29,7 @@ func Run() int {
 		return runEdit(os.Args[2:])
 	case "delete":
 		return runDelete(os.Args[2:])
-	case "summary":
+	case "summarize":
 		return runSummary(os.Args[2:])
 	case "export":
 		return runExport(os.Args[2:])
@@ -51,7 +51,7 @@ func printUsage() {
     delete    Delete an expense by ID                                                                                                                                                                                               
     summary   Show spending summary
     export    Export expenses to CSV                                                                                                                                                                                                
-    budget    Manage budgets (add, list, edit, delete, check)
+    budget    Manage budgets (add, list, edit, delete, check, warnings)
                                                                                                                                                                                                                                     
   Run 'expense <command> -h' for command-specific options.
   `)
@@ -229,13 +229,250 @@ func runDelete(args []string) int {
 }
 
 func runSummary(args []string) int {
-	return -1
+	fs := flag.NewFlagSet("summarize", flag.ContinueOnError)
+
+	category := fs.String("category", "", "filter by category")
+	fromStr := fs.String("from", "", "from date YYYY-MM-DD")
+	toStr := fs.String("to", "", "to date YYYY-MM-DD")
+	minAmount := fs.Float64("min", 0, "minimum amount")
+	maxAmount := fs.Float64("max", 0, "maximum amount")
+	recurringStr := fs.String("recurring", "", "filter: true/false")
+
+	if err := fs.Parse(args); err != nil {
+		return util.Fail(err)
+	}
+
+	from, to, err := validate.DateRange(*fromStr, *toStr)
+	if err != nil {
+		return util.Fail(err)
+	}
+
+	recurring, err := validate.OptionalBool(*recurringStr)
+	if err != nil {
+		return util.Fail(err)
+	}
+
+	opts := service.ListOptions{
+		Category:  *category,
+		From:      from,
+		To:        to,
+		Recurring: recurring,
+		MinAmount: *minAmount,
+		MaxAmount: *maxAmount,
+	}
+
+	summary, err := service.Summarize(opts)
+	if err != nil {
+		return util.Fail(err)
+	}
+
+	display.PrintSummary(summary)
+	return 0
 }
 
 func runExport(args []string) int {
-	return -1
+	fs := flag.NewFlagSet("export", flag.ContinueOnError)
+
+	category := fs.String("category", "", "filter by category")
+	fromStr := fs.String("from", "", "from date YYYY-MM-DD")
+	toStr := fs.String("to", "", "to date YYYY-MM-DD")
+	minAmount := fs.Float64("min", 0, "minimum amount")
+	maxAmount := fs.Float64("max", 0, "maximum amount")
+	recurringStr := fs.String("recurring", "", "filter: true/false")
+	outFile := fs.String("out", "", "output file (default: stdout)")
+
+	if err := fs.Parse(args); err != nil {
+		return util.Fail(err)
+	}
+
+	from, to, err := validate.DateRange(*fromStr, *toStr)
+	if err != nil {
+		return util.Fail(err)
+	}
+
+	recurring, err := validate.OptionalBool(*recurringStr)
+	if err != nil {
+		return util.Fail(err)
+	}
+
+	opts := service.ListOptions{
+		Category:  *category,
+		From:      from,
+		To:        to,
+		Recurring: recurring,
+		MinAmount: *minAmount,
+		MaxAmount: *maxAmount,
+	}
+
+	csv, err := service.Export(opts)
+	if err != nil {
+		return util.Fail(err)
+	}
+
+	if *outFile == "" {
+		fmt.Print(csv)
+	} else {
+		if err := os.WriteFile(*outFile, []byte(csv), 0644); err != nil {
+			return util.Fail(err)
+		}
+		fmt.Printf("Exported to %s\n", *outFile)
+	}
+
+	return 0
 }
 
 func runBudget(args []string) int {
-	return -1
+	if len(args) < 1 {
+		printBudgetUsage()
+		return 1
+	}
+
+	switch args[0] {
+	case "-h", "--help":
+		printBudgetUsage()
+		return 0
+	case "add":
+		return runBudgetAdd(args[1:])
+	case "edit":
+		return runBudgetEdit(args[1:])
+	case "delete":
+		return runBudgetDelete(args[1:])
+	case "list":
+		return runBudgetList(args[1:])
+	case "check":
+		return runBudgetCheck(args[1:])
+	case "warnings":
+		return runBudgetWarnings(args[1:])
+	default:
+		_, _ = fmt.Fprintf(os.Stderr, "unknown budget subcommand: %s\n", args[0])
+		printBudgetUsage()
+		return 1
+	}
+}
+
+func printBudgetUsage() {
+	_, _ = fmt.Fprintln(os.Stderr, `Usage: expense budget <subcommand> [options]
+
+  Subcommands:
+    add       Add a new budget (--category, --limit)
+    edit      Edit a budget limit (--category, --limit)
+    delete    Delete a budget (--category)
+    list      List all budgets with spending summary
+    check     Check budget statuses (spent vs limit)
+    warnings  Show budgets nearing or exceeding limit (--threshold)
+
+  Run 'expense budget <subcommand> -h' for options.
+`)
+}
+
+func runBudgetAdd(args []string) int {
+	fs := flag.NewFlagSet("budget add", flag.ContinueOnError)
+	category := fs.String("category", "", "category (required)")
+	limit := fs.Float64("limit", 0, "monthly limit (required)")
+	if err := fs.Parse(args); err != nil {
+		return util.Fail(err)
+	}
+	if err := validate.Category(*category); err != nil {
+		return util.Fail(err)
+	}
+	if err := validate.Amount(*limit); err != nil {
+		return util.Fail(err)
+	}
+	err := store.WithLock(func() error {
+		return service.AddBudget(*category, *limit)
+	})
+	if err != nil {
+		return util.Fail(err)
+	}
+	fmt.Println("Budget added.")
+	return 0
+}
+
+func runBudgetEdit(args []string) int {
+	fs := flag.NewFlagSet("budget edit", flag.ContinueOnError)
+	category := fs.String("category", "", "category (required)")
+	limit := fs.Float64("limit", 0, "new monthly limit (required)")
+	if err := fs.Parse(args); err != nil {
+		return util.Fail(err)
+	}
+	if err := validate.Category(*category); err != nil {
+		return util.Fail(err)
+	}
+	if err := validate.Amount(*limit); err != nil {
+		return util.Fail(err)
+	}
+	err := store.WithLock(func() error {
+		return service.EditBudget(*category, *limit)
+	})
+	if err != nil {
+		return util.Fail(err)
+	}
+	fmt.Println("Budget edited.")
+	return 0
+}
+
+func runBudgetDelete(args []string) int {
+	fs := flag.NewFlagSet("budget delete", flag.ContinueOnError)
+	category := fs.String("category", "", "category (required)")
+	if err := fs.Parse(args); err != nil {
+		return util.Fail(err)
+	}
+	if err := validate.Category(*category); err != nil {
+		return util.Fail(err)
+	}
+	err := store.WithLock(func() error {
+		return service.DeleteBudget(*category)
+	})
+	if err != nil {
+		return util.Fail(err)
+	}
+	fmt.Println("Budget deleted.")
+	return 0
+}
+
+func runBudgetList(args []string) int {
+	fs := flag.NewFlagSet("budget list", flag.ContinueOnError)
+	if err := fs.Parse(args); err != nil {
+		return util.Fail(err)
+	}
+	summaries, err := service.ListBudgetSummaries(service.ListOptions{})
+	if err != nil {
+		return util.Fail(err)
+	}
+	display.PrintBudgetSummaries(summaries)
+	return 0
+}
+
+func runBudgetCheck(args []string) int {
+	fs := flag.NewFlagSet("budget check", flag.ContinueOnError)
+	if err := fs.Parse(args); err != nil {
+		return util.Fail(err)
+	}
+	statuses, err := service.CheckBudgets()
+	if err != nil {
+		return util.Fail(err)
+	}
+	display.PrintBudgetWarnings(statuses)
+	return 0
+}
+
+func runBudgetWarnings(args []string) int {
+	fs := flag.NewFlagSet("budget warnings", flag.ContinueOnError)
+	threshold := fs.Float64("threshold", 0.8, "warning threshold (0.0-1.0)")
+	if err := fs.Parse(args); err != nil {
+		return util.Fail(err)
+	}
+	if *threshold < 0 || *threshold > 1 {
+		return util.Fail(fmt.Errorf("threshold must be between 0.0 and 1.0"))
+	}
+	statuses, err := service.GetBudgetWarnings(*threshold)
+	if err != nil {
+		return util.Fail(err)
+	}
+	if len(statuses) == 0 {
+		fmt.Println("No budget warnings.")
+		return 0
+	}
+	display.PrintBudgetWarnings(statuses)
+	return 0
 }

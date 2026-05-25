@@ -54,6 +54,7 @@ func SaveExpenses(expenses []models.Expense) error {
 	if err != nil {
 		return err
 	}
+	_ = tmp.Close()
 
 	defer func() {
 		if err != nil {
@@ -106,6 +107,7 @@ func SaveBudgets(budgets []models.Budget) error {
 	if err != nil {
 		return err
 	}
+	_ = tmp.Close()
 
 	defer func() {
 		if err != nil {
